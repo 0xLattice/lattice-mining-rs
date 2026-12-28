@@ -2,11 +2,36 @@ use crate::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{FutureExt, future::BoxFuture};
 use std::{path::PathBuf, time::Duration};
+/// How a node's cookie, or a token for its listener for other machines, is
+/// presented: whichever of the two the file holds. Nothing for an empty one.
+pub fn authorization(content: &str) -> Option<String> {
+    let value = content.trim();
+    match value {
+        "" => None,
+        _ if value.starts_with("__cookie__:") => Some(format!("Basic {}", STANDARD.encode(value))),
+        _ => Some(format!("Bearer {value}")),
+    }
+}
+/// Whether the address is this machine's or a private network's, which a
+/// credential may cross in the clear.
+pub fn is_private(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => {
+            let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || shared
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        None => false,
+    }
+}
 #[derive(Clone)]
 pub struct HttpNodeClient {
     base: url::Url,
     request: serde_json::Value,
-    cookie: Option<PathBuf>,
+    credential: Option<PathBuf>,
     client: reqwest::Client,
     maximum_bytes: usize,
 }
@@ -14,7 +39,7 @@ impl HttpNodeClient {
     pub fn new(
         base: &str,
         request: serde_json::Value,
-        cookie: Option<PathBuf>,
+        credential: Option<PathBuf>,
         timeout: Duration,
         maximum_bytes: usize,
     ) -> Result<Self, Error> {
@@ -28,15 +53,9 @@ impl HttpNodeClient {
                 "node URL credentials/query/fragment forbidden".into(),
             ));
         }
-        let loopback = match base.host() {
-            Some(url::Host::Domain(h)) => h.eq_ignore_ascii_case("localhost"),
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        };
-        if base.scheme() != "https" && !(base.scheme() == "http" && loopback) {
+        if base.scheme() != "https" && !(base.scheme() == "http" && is_private(&base)) {
             return Err(Error::Configuration(
-                "HTTPS required except loopback HTTP".into(),
+                "HTTPS required except to this machine or a private address".into(),
             ));
         }
         if timeout.is_zero() || maximum_bytes == 0 {
@@ -49,7 +68,7 @@ impl HttpNodeClient {
         Ok(Self {
             base,
             request,
-            cookie,
+            credential,
             client: reqwest::Client::builder()
                 .timeout(timeout)
                 .redirect(reqwest::redirect::Policy::none())
@@ -71,16 +90,11 @@ impl HttpNodeClient {
         } else {
             self.client.get(url)
         };
-        if let Some(file) = &self.cookie
+        if let Some(file) = &self.credential
             && let Ok(content) = tokio::fs::read_to_string(file).await
+            && let Some(value) = authorization(&content)
         {
-            let cookie = content.trim();
-            if !cookie.is_empty() {
-                request = request.header(
-                    reqwest::header::AUTHORIZATION,
-                    format!("Basic {}", STANDARD.encode(cookie)),
-                );
-            }
+            request = request.header(reqwest::header::AUTHORIZATION, value);
         }
         let mut response = request.send().await?;
         let status = response.status().as_u16();

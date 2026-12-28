@@ -135,3 +135,33 @@ async fn bounded_reply_and_no_redirect() {
     assert!(client(&url).stale_token().await.unwrap().is_none());
     t.await.unwrap();
 }
+
+#[test]
+fn a_credential_crosses_only_a_private_network_in_the_clear() {
+    let client = |url: &str| {
+        HttpNodeClient::new(
+            url,
+            serde_json::json!({}),
+            None,
+            std::time::Duration::from_secs(1),
+            1024,
+        )
+    };
+    for url in [
+        "http://127.0.0.1:1",
+        "http://10.0.0.5:8090",
+        "http://100.64.0.2:1",
+        "http://[fd00::1]:1",
+        "https://a.example",
+    ] {
+        assert!(client(url).is_ok(), "{url}");
+    }
+    for url in [
+        "http://a.example",
+        "http://8.8.8.8:1",
+        "http://100.128.0.1:1",
+        "http://[2001:db8::1]:1",
+    ] {
+        assert!(client(url).is_err(), "{url}");
+    }
+}

@@ -7,7 +7,8 @@ use tokio_util::sync::CancellationToken;
 struct Args {
     #[arg(long)]
     node: String,
-    #[arg(long)]
+    /// The node's cookie, or a token for its listener for other machines.
+    #[arg(long, alias = "token-file")]
     rpc_cookie_file: Option<PathBuf>,
     #[arg(long)]
     workers: Option<usize>,
