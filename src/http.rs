@@ -65,14 +65,19 @@ impl HttpNodeClient {
         }
         let path = format!("{}/", base.path().trim_end_matches('/'));
         base.set_path(&path);
+        let mut client = reqwest::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none());
+        // A proxy the environment names would read the credential.
+        if base.scheme() == "http" {
+            client = client.no_proxy();
+        }
+        let client = client.build()?;
         Ok(Self {
             base,
             request,
             credential,
-            client: reqwest::Client::builder()
-                .timeout(timeout)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
+            client,
             maximum_bytes,
         })
     }
