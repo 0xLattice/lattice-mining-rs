@@ -133,10 +133,8 @@ impl Worker for ProcessWorker {
   let mut child=command.spawn()?;
   #[cfg(unix)]let group=GroupGuard(child.id().expect("spawned PID") as i32);
   let stdout=child.stdout.take().unwrap();let stderr=child.stderr.take().unwrap();let maximum=self.maximum_stdout;let mut out=ReaderGuard(tokio::spawn(output(stdout,maximum,false)));let mut err=ReaderGuard(tokio::spawn(output(stderr,4096,true)));
-  let expiry=async{if let Some(d)=work.lifetime{tokio::time::sleep(d).await}else{std::future::pending().await}};
-  tokio::pin!(expiry);
   let mut early=None;
-  let status=tokio::select!{biased;_=cancel.cancelled()=>{let _=child.kill().await;return Ok(None);},_=&mut expiry=>{let _=child.kill().await;return Ok(None);},result=&mut out.0=>{early=Some(result.map_err(|e|Error::Worker(e.to_string()))??);tokio::select!{_=cancel.cancelled()=>{let _=child.kill().await;return Ok(None);},_=&mut expiry=>{let _=child.kill().await;return Ok(None);},s=child.wait()=>s?}},s=child.wait()=>s?};
+  let status=tokio::select!{biased;_=cancel.cancelled()=>{let _=child.kill().await;return Ok(None);},result=&mut out.0=>{early=Some(result.map_err(|e|Error::Worker(e.to_string()))??);tokio::select!{_=cancel.cancelled()=>{let _=child.kill().await;return Ok(None);},s=child.wait()=>s?}},s=child.wait()=>s?};
   // The direct child may have left descendants holding pipe ends. Always tear
   // down its isolated process group before the bounded final drain.
   #[cfg(unix)]drop(group);

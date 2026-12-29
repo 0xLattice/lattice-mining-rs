@@ -81,10 +81,10 @@ worker count is capped at 1024 to prevent accidental unbounded task allocation.
 Rust has an explicit cancelled cycle and owned `run` lifecycle instead of Swift
 actor start/stop methods; CLI emits JSON continuously rather than mixed logs.
 
-The expiry event bounds searching. As in Swift, submission retry checks current
-staleness and uses bounded request deadlines; it does not prove that no request
-can cross the node's expiry instant. The node makes the final expiry decision.
-A manually constructed work item without a lifetime relies on owner cancellation.
+Work never expires on a clock and each new work ID starts at a random nonce, as
+in Swift 7.1.1. The recorded cycles come from an older Swift, whose expiry one is
+skipped. As in Swift, submission retry checks current staleness and uses bounded
+request deadlines.
 Arbitrary injected workers/transports must cooperate with their futures' drop or
 cancellation; the shipped process/CPU/HTTP implementations do.
 

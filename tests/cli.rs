@@ -70,7 +70,6 @@ async fn once_cli_real_cpu_worker_local_template_and_submit() {
                 assert!(headers.starts_with("POST /mining/work "));
                 assert_eq!(input["workID"], "local-fixture");
                 let nonce = input["nonce"].as_u64().unwrap();
-                assert!(nonce < 2);
                 assert!(lattice_pow::hash(&prefix, nonce) <= [255; 32]);
                 serde_json::json!({"accepted":true,"disposition":"accepted","tipCID":"fixture-tip"})
             };

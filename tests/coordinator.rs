@@ -16,7 +16,6 @@ fn work() -> Work {
         prefix: b"fixture".to_vec(),
         target: [255; 32],
         targets: vec![[255; 32]],
-        lifetime: None,
         stale_token: "stable".into(),
     }
 }
@@ -108,6 +107,7 @@ fn opts() -> CoordinatorOptions {
     CoordinatorOptions {
         total_batch_size: 20,
         stale_probe: false,
+        nonce_start: |_| 0,
         retry_delay: Duration::ZERO,
         ..Default::default()
     }
@@ -236,7 +236,7 @@ async fn offset_tracks_same_work_and_resets_changed_work() {
         n,
         vec![worker.clone()],
         CoordinatorOptions {
-            nonce_offset: u64::MAX - 5,
+            nonce_start: |id| if id == "one" { u64::MAX - 5 } else { 0 },
             total_batch_size: 8,
             ..opts()
         },
@@ -254,18 +254,14 @@ async fn offset_tracks_same_work_and_resets_changed_work() {
     );
 }
 #[tokio::test]
-async fn stale_expiry_failures_and_wrong_identity() {
-    for mode in 0..5 {
-        let mut w = work();
-        if mode == 1 {
-            w.lifetime = Some(Duration::from_millis(2));
-        }
-        let n = Arc::new(Node::new(w));
+async fn stale_failures_and_wrong_identity() {
+    for mode in [0, 2, 3, 4] {
+        let n = Arc::new(Node::new(work()));
         if mode == 0 {
             n.tokens.lock().unwrap().push_back(1);
         }
         let worker = Arc::new(Searcher {
-            delay: Duration::from_millis(if mode <= 1 { 50 } else { 0 }),
+            delay: Duration::from_millis(if mode == 0 { 50 } else { 0 }),
             fail: mode == 2,
             wrong: mode == 3,
             none: mode == 4,
@@ -286,7 +282,7 @@ async fn stale_expiry_failures_and_wrong_identity() {
         .await
         .unwrap();
         match mode {
-            0 | 1 => assert!(matches!(r, Cycle::Stale { .. })),
+            0 => assert!(matches!(r, Cycle::Stale { .. })),
             2 => assert!(matches!(r, Cycle::WorkerFailed { .. })),
             _ => assert!(matches!(r, Cycle::NoSolution { .. })),
         }
@@ -371,6 +367,10 @@ async fn actual_swift_core_and_cycle_differential() {
     assert_eq!(v["cycles"].as_array().unwrap().len(), 13);
     for row in v["cycles"].as_array().unwrap() {
         let mode = row["mode"].as_str().unwrap();
+        // The Swift these came from ended work on a clock; 7.1.1 does not.
+        if mode == "expire" {
+            continue;
+        }
         let mut w = work();
         w.prefix.clear();
         let mut total = 8;
@@ -383,9 +383,6 @@ async fn actual_swift_core_and_cycle_differential() {
                 .unwrap();
             w.targets.push(hard);
             total = last + 1;
-        }
-        if mode == "expire" {
-            w.lifetime = Some(Duration::from_millis(1));
         }
         let n = Arc::new(Node::new(w.clone()));
         match mode {
@@ -407,11 +404,6 @@ async fn actual_swift_core_and_cycle_differential() {
             _ => {}
         }
         let worker = Arc::new(Searcher {
-            delay: if mode == "expire" {
-                Duration::from_millis(50)
-            } else {
-                Duration::ZERO
-            },
             none: matches!(mode, "no_solution" | "offsets"),
             fail: mode == "worker_failure",
             wrong: mode == "wrong_id",
@@ -422,7 +414,11 @@ async fn actual_swift_core_and_cycle_differential() {
             vec![worker.clone()],
             CoordinatorOptions {
                 total_batch_size: total,
-                nonce_offset: if mode == "offsets" { u64::MAX - 5 } else { 0 },
+                nonce_start: if mode == "offsets" {
+                    |id| if id == "one" { u64::MAX - 5 } else { 0 }
+                } else {
+                    |_| 0
+                },
                 ..opts()
             },
         );
@@ -449,4 +445,22 @@ async fn actual_swift_core_and_cycle_differential() {
             assert_eq!(actual["results"][0]["accepted"], "true");
         }
     }
+}
+
+/// Two miners given one work at the same moment do not repeat each other.
+#[tokio::test]
+async fn each_miner_starts_new_work_at_a_nonce_of_its_own() {
+    let mut starts = std::collections::BTreeSet::new();
+    for _ in 0..4 {
+        let worker = Arc::new(Searcher {
+            none: true,
+            ..Default::default()
+        });
+        let node = Arc::new(Node::new(work()));
+        let mut c = Coordinator::new(node, vec![worker.clone()], Default::default());
+        c.run_batch(&CancellationToken::new()).await;
+        starts.insert(worker.assignments.lock().unwrap()[0].2.start_nonce);
+    }
+    assert_eq!(starts.len(), 4);
+    assert!(starts.iter().all(|start| *start < 1 << 63));
 }

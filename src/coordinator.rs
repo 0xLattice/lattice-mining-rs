@@ -65,7 +65,10 @@ pub enum Cycle {
 #[derive(Clone)]
 pub struct CoordinatorOptions {
     pub total_batch_size: u64,
-    pub nonce_offset: u64,
+    /// Where the search of a new work ID starts. Random unless a test says
+    /// otherwise: a node answers simultaneous requests with one work, and
+    /// miners that each started at 0 would search the same nonces.
+    pub nonce_start: fn(&str) -> u64,
     pub stale_probe: bool,
     pub probe_interval: Duration,
     pub retry_delay: Duration,
@@ -75,13 +78,19 @@ impl Default for CoordinatorOptions {
     fn default() -> Self {
         Self {
             total_batch_size: 10000,
-            nonce_offset: 0,
+            nonce_start: random_nonce,
             stale_probe: true,
             probe_interval: Duration::from_secs(2),
             retry_delay: Duration::from_millis(250),
             max_submit_retries: 3,
         }
     }
+}
+/// In the lower half, so that no range runs past the last nonce.
+fn random_nonce(_: &str) -> u64 {
+    let mut bytes = [0; 8];
+    getrandom::getrandom(&mut bytes).expect("the system's random numbers");
+    u64::from_be_bytes(bytes) >> 1
 }
 pub struct Coordinator {
     node: Arc<dyn NodeClient>,
@@ -108,12 +117,11 @@ impl Coordinator {
         }
         options.total_batch_size = options.total_batch_size.max(1);
         options.probe_interval = options.probe_interval.max(Duration::from_millis(1));
-        let next_nonce = options.nonce_offset;
         Self {
             node,
             workers,
             options,
-            next_nonce,
+            next_nonce: 0,
             nonce_work: None,
             metrics: Metrics::default(),
         }
@@ -198,12 +206,8 @@ impl Coordinator {
             }
         };
         self.metrics.current_work_id = Some(work.work_id.clone());
-        if self
-            .nonce_work
-            .as_ref()
-            .is_some_and(|old| old != &work.work_id)
-        {
-            self.next_nonce = 0;
+        if self.nonce_work.as_ref() != Some(&work.work_id) {
+            self.next_nonce = (self.options.nonce_start)(&work.work_id);
         }
         self.nonce_work = Some(work.work_id.clone());
         self.metrics.active_worker_count = self.workers.len();
@@ -222,7 +226,6 @@ impl Coordinator {
             Search(usize, NonceRange, Result<Option<WorkerResult>, Error>),
             Fresh,
             Stale,
-            Expired,
         }
         let mut tasks: FuturesUnordered<BoxFuture<'static, Event>> = FuturesUnordered::new();
         let workers = self.workers.clone();
@@ -267,15 +270,6 @@ impl Coordinator {
                 .boxed(),
             );
         }
-        if let Some(lifetime) = work.lifetime {
-            tasks.push(
-                async move {
-                    tokio::time::sleep(lifetime).await;
-                    Event::Expired
-                }
-                .boxed(),
-            );
-        }
         let mut open = work.targets.first().copied();
         let mut last_child = None;
         while searching > 0 || probing {
@@ -283,15 +277,6 @@ impl Coordinator {
             match event {
                 Event::Fresh => probing = false,
                 Event::Stale => {
-                    self.metrics.stale_abort_count += 1;
-                    return Cycle::Stale {
-                        work_id: work.work_id.clone(),
-                    };
-                }
-                Event::Expired => {
-                    if let Some(last) = last_child {
-                        return last;
-                    }
                     self.metrics.stale_abort_count += 1;
                     return Cycle::Stale {
                         work_id: work.work_id.clone(),
